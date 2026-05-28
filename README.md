@@ -1,4 +1,5 @@
 # gaia-release-please-test
+test
 
 Test harness for the Release Please + Helm OCI publishing pipeline planned for
 [dnanexus/gaia](https://github.com/dnanexus/gaia). Faithful to the production
