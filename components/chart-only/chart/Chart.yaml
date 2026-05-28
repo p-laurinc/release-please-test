@@ -1,0 +1,6 @@
+apiVersion: v2
+name: chart-only
+description: Component with a chart but no Dockerfile (analogue of query-cache/alloy)
+type: application
+version: 0.1.0
+appVersion: "1.0"

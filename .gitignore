@@ -1,0 +1,4 @@
+.release-please-version
+Chart.lock
+**/charts/*.tgz
+.DS_Store

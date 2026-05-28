@@ -1,0 +1,121 @@
+name: Release Please — Publish
+
+# Fires after a successful End-to-end Tests run on main. If the head commit
+# has a v* tag, retag :sha images and publish the Helm chart.
+# Matrix is hardcoded here (production uses ./.github/actions/get-projects-matrix).
+
+on:
+  workflow_run:
+    workflows:
+      - "End-to-end Tests"
+    types:
+      - completed
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+env:
+  FORCE_COLOR: 1
+
+jobs:
+  detect-release:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      is_release: ${{ steps.tag.outputs.is_release }}
+      version: ${{ steps.tag.outputs.version }}
+      tag_name: ${{ steps.tag.outputs.tag_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+
+      - name: Look for a release tag at HEAD
+        id: tag
+        run: |
+          tag=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+          if [ -n "$tag" ]; then
+            echo "Detected release tag: $tag"
+            echo "tag_name=$tag" >> "$GITHUB_OUTPUT"
+            echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release tag at HEAD — nothing to publish."
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  retag-images:
+    needs: detect-release
+    if: needs.detect-release.outputs.is_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        item:
+          - { name: hello }
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Login to ghcr.io
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Retag ${{ matrix.item.name }} :sha -> :${{ needs.detect-release.outputs.version }}
+        run: |
+          src="ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}/${{ matrix.item.name }}:${{ github.event.workflow_run.head_sha }}"
+          dst="ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}/${{ matrix.item.name }}:${{ needs.detect-release.outputs.version }}"
+          echo "Retagging $src -> $dst"
+          docker buildx imagetools create "$src" --tag "$dst"
+
+  publish-chart:
+    needs:
+      - detect-release
+      - retag-images
+    if: needs.detect-release.outputs.is_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.detect-release.outputs.tag_name }}
+          fetch-depth: 0
+
+      - name: Install Helm
+        uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.1
+        with:
+          version: v3.16.0
+
+      - name: Login to ghcr.io (Helm OCI)
+        run: |
+          echo "${{ github.token }}" | helm registry login ghcr.io \
+            --username "${{ github.actor }}" --password-stdin
+
+      - name: Build chart dependencies
+        working-directory: ./chart
+        run: helm dependency update
+
+      - name: Package chart
+        working-directory: ./chart
+        run: helm package .
+
+      - name: Push chart to GHCR
+        working-directory: ./chart
+        run: |
+          helm push "gaia-${{ needs.detect-release.outputs.version }}.tgz" \
+            "oci://ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}/charts"
