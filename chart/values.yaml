@@ -1,9 +1,7 @@
 global:
   gaia:
-    version: latest    # bumped by Release Please on each release
-
+    version: 0.2.0
 hello:
   enabled: true
-
 chart-only:
   enabled: true
